@@ -14,7 +14,8 @@ import json, queue, threading, traceback, math
 from pathlib import Path
 from dataclasses import asdict
 import tkinter as tk
-from tkinter import ttk, filedialog, messagebox
+import soft_theme
+from tkinter import ttk, filedialog, messagebox, font as tkfont
 from tkinterdnd2 import TkinterDnD, DND_FILES, COPY, REFUSE_DROP
 import numpy as np
 import soundfile as sf
@@ -30,7 +31,8 @@ from lyrics import LyricsDocument, read_lyrics_file
 class App(TkinterDnD.Tk):
     def __init__(self):
         super().__init__()
-        self.title('Zinrikirin v0.2.0'); self.geometry('1200x880'); self.minsize(1050,750)
+        soft_theme.apply(self,soft_theme.DAW)
+        self.title('Zinrikirin v0.3.0'); self.geometry('1200x880'); self.minsize(1050,800)
         self.audio=None; self.rate=0; self.path=None; self.subtype='PCM_16'; self.clips=[]
         self.events=queue.Queue(); self.busy=False; self.cursor=0.; self.recognizer=Recognizer(Path(__file__).parent)
         self.history=History(); self.zoom=1.; self.view_start=0.
@@ -64,16 +66,23 @@ class App(TkinterDnD.Tk):
         self.bind_class('PlaybackShortcut','<F2>',self.edit_lyrics_key)
         self.bind_class('PlaybackShortcut','<KeyPress-s>',self.split_key)
         self.bind_class('PlaybackShortcut','<KeyPress-S>',self.split_key)
-        top=ttk.Frame(self,padding=10);top.pack(fill='x')
-        for label,command in [('WAVを開く',self.open_audio),('プロジェクトを開く',self.load_project),('プロジェクト保存',self.save_project),('戻る Ctrl+Z',self.undo),('進む Ctrl+Y',self.redo)]:
-            ttk.Button(top,text=label,command=command).pack(side='left',padx=3)
-        self.filelabel=ttk.Label(top,text='未選択');self.filelabel.pack(side='left',padx=12)
-        box=ttk.LabelFrame(self,text='自動分割（無音／ブレス候補）',padding=8);box.pack(fill='x',padx=10)
-        for key,label in [('threshold','無音しきい値 dBFS'),('gap','最小の途切れ 秒'),('before','前の余白 秒'),('after','後の余白 秒')]:
+        soft_theme.header(self,'ボーカル自動切り分け','ボーカルの WAV を、無音・ブレス・歌詞に合わせて区間に分けて保存します。').pack(fill='x',padx=24,pady=(14,8))
+        top=ttk.Frame(self,padding=(21,0,21,8));top.pack(fill='x')
+        ttk.Button(top,text='WAVを開く',command=self.open_audio).pack(side='left',padx=3)
+        soft_theme.menu(top,'プロジェクト',[('開く…',self.load_project),('保存…',self.save_project)]).pack(side='left',padx=3)
+        self.filelabel=ttk.Label(top,text='未選択',style='Muted.TLabel')
+        ttk.Button(top,text='やり直す',command=self.redo,style='Quiet.TButton').pack(side='right')
+        ttk.Button(top,text='元に戻す',command=self.undo,style='Quiet.TButton').pack(side='right')
+        self.filelabel.pack(side='left',padx=12)
+        steps=self.steps=ttk.Notebook(self,height=145);steps.pack(fill='x',padx=24)
+        split_tab=self.split_tab=ttk.Frame(steps,padding=(4,4));steps.add(split_tab,text='区間に分ける')
+        ai_tab=self.ai_tab=ttk.Frame(steps,padding=(4,4));steps.add(ai_tab,text='歌詞を認識する')
+        box=ttk.Frame(split_tab);box.pack(fill='x')
+        for key,label in [('threshold','無音とみなす音量（dBFS）'),('gap','途切れの長さ（秒）'),('before','前の余白（秒）'),('after','後の余白（秒）')]:
             ttk.Label(box,text=label).pack(side='left',padx=4)
             ttk.Entry(box,textvariable=self.params[key],width=7).pack(side='left')
-        ttk.Button(box,text='自動分割',command=self.segment).pack(side='left',padx=10)
-        breath_row=ttk.Frame(self,padding=(10,4));breath_row.pack(fill='x')
+        ttk.Button(box,text='自動で分ける',style='Accent.TButton',command=self.segment).pack(side='right',padx=4)
+        breath_row=ttk.Frame(split_tab,padding=(4,4));breath_row.pack(fill='x')
         self.use_breath=tk.BooleanVar(value=True)
         self.breath_params={k:tk.StringVar(value=str(v)) for k,v in asdict(BreathSettings()).items()}
         ttk.Checkbutton(breath_row,text='ブレス候補も使う（適用前に確認）',variable=self.use_breath).pack(side='left')
@@ -83,16 +92,16 @@ class App(TkinterDnD.Tk):
         for key,label in [('sensitivity','感度 0～100'),('minimum','最短ブレス 秒'),('spacing','最短区間 秒')]:
             ttk.Label(breath_row,text=label).pack(side='left',padx=(10,3))
             ttk.Entry(breath_row,textvariable=self.breath_params[key],width=6).pack(side='left')
-        row=ttk.Frame(self,padding=8);row.pack(fill='x')
+        row=ttk.Frame(ai_tab,padding=(4,2));row.pack(fill='x')
         ttk.Label(row,text='認識モデル').pack(side='left')
-        ttk.Combobox(row,textvariable=self.model,values=MODELS,state='readonly',width=34).pack(side='left',padx=5)
-        ttk.Button(row,text='全区間の歌詞・名前をAI生成',command=self.recognize).pack(side='left',padx=5)
-        ttk.Button(row,text='選択行のみ再生成',command=lambda:self.recognize(selected_only=True)).pack(side='left',padx=5)
+        ttk.Combobox(row,textvariable=self.model,values=MODELS,state='readonly',width=31).pack(side='left',padx=5)
+        ttk.Button(row,text='すべての区間を認識',style='Accent.TButton',command=self.recognize).pack(side='right',padx=(5,0))
+        ttk.Button(row,text='選択した行だけ',command=lambda:self.recognize(selected_only=True)).pack(side='right',padx=5)
         ttk.Button(row,text='読み辞書・一括変換',command=self.open_dictionary).pack(side='left',padx=5)
-        ttk.Label(row,text='Qwen実行').pack(side='left',padx=(8,2))
+        ttk.Label(row,text='処理に使う装置').pack(side='left',padx=(8,2))
         ttk.Combobox(row,textvariable=self.device,values=['自動','GPU','CPU'],state='readonly',width=5).pack(side='left')
-        hint_panel=ttk.Frame(self,padding=(10,0));hint_panel.pack(fill='x')
-        self._lyrics_expanded=False
+        hint_panel=ttk.Frame(ai_tab);hint_panel.pack(fill='x')
+        self._lyrics_expanded=False;self._fit_job=None
         self.lyrics_shift=tk.StringVar(value="0")
         self.hint_button=ttk.Button(hint_panel,command=self.toggle_lyrics_hint)
         self.hint_button.pack(anchor='w')
@@ -114,47 +123,46 @@ class App(TkinterDnD.Tk):
         ttk.Label(hint_footer,text='高い一致が得られた部分だけ補正します。短い区間・曖昧な候補は認識結果を保持します。').pack(side='left')
         ttk.Button(hint_footer,text='クリア',command=self.clear_lyrics_hint).pack(side='right')
         self.update_lyrics_header()
-        cleanup_row=ttk.Frame(self);cleanup_row.pack(fill='x',padx=10)
+        cleanup_row=ttk.Frame(ai_tab);cleanup_row.pack(fill='x',padx=4)
         self.post_correct=tk.BooleanVar(value=True)
-        ttk.Checkbutton(cleanup_row,text='認識後に歌詞と照合・補正',variable=self.post_correct).pack(side='left')
-        ttk.Button(cleanup_row,text='選択行の認識原文',command=self.show_raw_text).pack(side='left',padx=5)
+        ttk.Checkbutton(cleanup_row,text='認識したら歌詞と照らして直す',variable=self.post_correct).pack(side='left')
         self.cleanup_romaji=tk.BooleanVar(value=True)
-        ttk.Checkbutton(cleanup_row,text='AI認識後に重複ローマ字を除去',variable=self.cleanup_romaji).pack(side='left')
-        ttk.Button(cleanup_row,text='選択行の重複ローマ字を除去',command=self.clean_selected_romaji).pack(side='left',padx=8)
-        self.canvas=tk.Canvas(self,height=135,bg='#152131',highlightthickness=0);self.canvas.pack(fill='x',padx=10,pady=5)
+        ttk.Checkbutton(cleanup_row,text='重複したローマ字を取り除く',variable=self.cleanup_romaji).pack(side='left')
+        soft_theme.menu(cleanup_row,'選択した行',[('認識したままの文を見る',self.show_raw_text),('重複したローマ字を取り除く',self.clean_selected_romaji)]).pack(side='right')
+        self.canvas=tk.Canvas(self,height=self.WAVE_HEIGHT,bg='#424242',highlightthickness=0);self.canvas.pack(fill='x',padx=24,pady=(8,4))
         self.canvas.bind('<Configure>',lambda e:self.draw());self.canvas.bind('<Button-1>',self.wave_press)
         self.canvas.bind('<B1-Motion>',self.wave_drag)
         self.canvas.bind('<ButtonRelease-1>',self.wave_release)
         self.canvas.bind('<MouseWheel>',self.wave_wheel)
         self.canvas.bind('<Button-4>',self.wave_wheel);self.canvas.bind('<Button-5>',self.wave_wheel)
         self.wave_scroll=ttk.Scrollbar(self,orient='horizontal',command=self.scroll_wave)
-        self.wave_scroll.pack(fill='x',padx=10)
-        self.measure_label=ttk.Label(self,text='Shift＋ドラッグ：時間を測る／選択区間の端をドラッグ：長さを変更／Ctrl＋クリック：複数選択／F2：歌詞編集／S：分割／Shift+S：結合')
-        self.measure_label.pack(anchor='w',padx=12)
-        level_row=ttk.Frame(self);level_row.pack(fill='x',padx=12)
+        self.wave_scroll.pack(fill='x',padx=24)
+        self.measure_label=ttk.Label(self,text='区間の端をドラッグすると長さを変えられます。',style='Muted.TLabel')
+        self.measure_label.pack(anchor='w',padx=24)
+        level_row=ttk.Frame(self);level_row.pack(fill='x',padx=24)
         self.show_level=tk.BooleanVar(value=True)
-        ttk.Checkbutton(level_row,text='音量(dBFS)を表示',variable=self.show_level,command=self.draw).pack(side='left')
+        ttk.Checkbutton(level_row,text='音量の線を表示',variable=self.show_level,command=self.draw).pack(side='left')
         self.link_edges=tk.BooleanVar(value=True)
-        ttk.Checkbutton(level_row,text='端のドラッグで隣の区間も連動',variable=self.link_edges).pack(side='left',padx=(8,0))
-        self.level_label=ttk.Label(level_row,text='波形にマウスを乗せると、その位置の音量（10ms RMS／無音しきい値と同じ計算）を表示します。')
-        self.level_label.pack(side='left',padx=8)
+        ttk.Checkbutton(level_row,text='隣の区間の端も一緒に動かす',variable=self.link_edges).pack(side='left',padx=(8,0))
+        self.level_label=ttk.Label(level_row,text='波形にマウスを乗せると音量を表示します。',style='Muted.TLabel')
         self.canvas.bind('<Motion>',self.wave_hover);self.canvas.bind('<Leave>',self.wave_leave)
         self.params['threshold'].trace_add('write',lambda *args:self.after_idle(self.draw))
-        ttk.Button(self,text='波形を全体表示',command=self.reset_zoom).pack(anchor='e',padx=10)
-        ttk.Label(self,text='Ctrl＋ホイール：拡大縮小／スペース：再生・停止／Shift＋スペース：バーから再生・停止／WAVドロップ対応').pack(anchor='w',padx=12)
+        ttk.Button(level_row,text='操作の一覧',style='Quiet.TButton',command=lambda:messagebox.showinfo('操作の一覧','スペース：再生・停止\nShift＋スペース：バーの位置から再生・停止\nCtrl＋ホイール：波形の拡大・縮小\nShift＋ドラッグ：時間を測る\n区間の端をドラッグ：長さを変える\nCtrl＋クリック：複数選択\nF2：歌詞を編集\nS：分割\nShift＋S：結合\nCtrl＋Z／Ctrl＋Y：元に戻す／やり直す')).pack(side='right')
+        ttk.Button(level_row,text='波形を全体表示',style='Quiet.TButton',command=self.reset_zoom).pack(side='right')
+        self.level_label.pack(side='left',padx=8)
         cols=('start','end','text','reading','name')
-        frame=ttk.Frame(self);frame.pack(fill='both',expand=True,padx=10,pady=6)
-        self.tree=ttk.Treeview(frame,columns=cols,show='tree headings',selectmode='extended',height=9)
-        for k,label,width in zip(cols,['開始 秒','終了 秒','認識した歌詞','読み（編集可）','保存名（編集可）'],[85,85,220,220,300]):
-            self.tree.heading(k,text=label);self.tree.column(k,width=width,stretch=k not in ('start','end'))
+        frame=self.list_frame=ttk.Frame(self)
+        self.tree=ttk.Treeview(frame,columns=cols,show='tree headings',selectmode='extended',height=5)
+        for k,label,width in zip(cols,['開始（秒）','終了（秒）','歌詞','読み','保存名'],[85,85,220,220,300]):
+            self.tree.heading(k,text=label,anchor='w');self.tree.column(k,width=width,stretch=k not in ('start','end'))
         self.tree.heading('#0',text='No.');self.tree.column('#0',width=48,stretch=False)
-        self.tree.tag_configure('excluded',foreground='#8b8b8b',background='#e6e6e6')
+        self.tree.tag_configure('excluded',foreground='#8A8A8A',background='#303030')
         self.tree.pack(side='left',fill='both',expand=True)
         scroll=ttk.Scrollbar(frame,orient='vertical',command=self.tree.yview);scroll.pack(side='right',fill='y');self.tree.configure(yscrollcommand=scroll.set)
         self.tree.bind('<<TreeviewSelect>>',self.select)
         self.tree.bind('<ButtonRelease-1>',self.row_clicked)
         self.tree.bind('<Double-1>',self.inline_edit)
-        editor=ttk.Frame(self,padding=8);editor.pack(fill='x')
+        editor=ttk.Frame(self,padding=(21,2))
         for i,(k,label) in enumerate(zip(cols,['開始','終了','歌詞','読み','保存名'])):
             ttk.Label(editor,text=label).grid(row=0,column=i,sticky='w')
             field=ttk.Entry(editor,textvariable=self.edit[k],width=10 if i<2 else 25)
@@ -162,15 +170,22 @@ class App(TkinterDnD.Tk):
             field.bind('<Return>',lambda e,key=k:self.finish_edit(e,apply_times=key in ('start','end')))
             field.bind('<KP_Enter>',lambda e,key=k:self.finish_edit(e,apply_times=key in ('start','end')))
             editor.columnconfigure(i,weight=1 if i>=2 else 0)
-        actions=ttk.Frame(self,padding=6);actions.pack(fill='x')
-        for label,command in [('歌詞→読み',self.reading_from_text),('読み→保存名',self.name_from_reading),('編集を反映',self.apply_edit),('選択区間を再生',self.play),('停止',self.stop),('ここで分割 (S)',self.split_here),('選択行を結合 (Shift+S)',self.merge),('除外／解除',self.delete)]:
+        actions=ttk.Frame(self,padding=(22,6))
+        for label,command in [('歌詞→読み',self.reading_from_text),('読み→保存名',self.name_from_reading),('編集を反映',self.apply_edit),('再生',self.play),('停止',self.stop),('ここで分割',self.split_here),('選択した行を結合',self.merge),('保存から外す／戻す',self.delete)]:
             ttk.Button(actions,text=label,command=command).pack(side='left',padx=2)
-        bottom=ttk.Frame(self,padding=8);bottom.pack(fill='x')
-        ttk.Checkbutton(bottom,text='01. の連番を付ける',variable=self.numbered).pack(side='left')
-        ttk.Button(bottom,text='除外行を除いてWAV保存',command=self.export).pack(side='right')
-        ttk.Label(self,textvariable=self.status,wraplength=1100,padding=10).pack(fill='x')
+        bottom=ttk.Frame(self,padding=(24,4))
+        ttk.Checkbutton(bottom,text='ファイル名に連番（01. など）を付ける',variable=self.numbered).pack(side='left')
+        ttk.Button(bottom,text='WAVで保存',style='Accent.TButton',command=self.export).pack(side='right')
+        status=ttk.Label(self,textvariable=self.status,style='Status.TLabel',wraplength=1100,padding=(24,4,24,12))
+        status.bind('<Configure>',lambda e:status.configure(wraplength=max(200,e.width-48)))
+        # Reserve the save button and status first; the list takes whatever height is left.
+        for part in (status,bottom,actions,editor):part.pack(side='bottom',fill='x')
+        frame.pack(fill='both',expand=True,padx=24,pady=6)
+        steps.bind('<<NotebookTabChanged>>',lambda e:self.fit_heights())
+        self.bind('<Configure>',lambda e:self.fit_heights() if e.widget is self else None)
         # Run the playback shortcut before native button/tree class key bindings.
         def add_shortcut(widget):
+            if isinstance(widget,tk.Menu):return  # Space must choose the menu item, not start playback.
             widget.bindtags(('PlaybackShortcut',)+widget.bindtags())
             for child in widget.winfo_children():add_shortcut(child)
         add_shortcut(self)
@@ -178,6 +193,34 @@ class App(TkinterDnD.Tk):
             target.drop_target_register(DND_FILES)
             target.dnd_bind('<<Drop>>',self.drop_audio)
         self.after(100,self.poll);self.protocol('WM_DELETE_WINDOW',self.close)
+
+    WAVE_HEIGHT=190
+    def fit_heights(self):
+        """Ask for one height adjustment after the pending layout work has finished."""
+        if self._fit_job is None:self._fit_job=self.after(15,self._fit_heights)
+
+    def _fit_heights(self):
+        """Fit the tab, lyrics box and waveform so the list and the save button always stay visible."""
+        self._fit_job=None
+        self.update_idletasks()  # Requested heights below must be current; safe here (not inside <Configure>).
+        lyrics=self._lyrics_expanded and self.steps.select()==str(self.ai_tab)
+        line=tkfont.nametofont('TkDefaultFont').metrics('linespace')
+        shown=int(self.lyrics_text.cget('height'))
+        room=self.winfo_height()-self.winfo_reqheight()+self.list_frame.winfo_reqheight()+self.canvas.winfo_reqheight()
+        room+=int(self.steps.cget('height') or 0)-self._tab_need()
+        lines=6
+        if lyrics:room+=shown*line;lines=max(2,min(6,(room-220)//line))
+        if lines!=shown:self.lyrics_text.configure(height=lines);self.update_idletasks()
+        need=self._tab_need()
+        if need!=int(self.steps.cget('height') or 0):self.steps.configure(height=need)
+        height=max(80,min(self.WAVE_HEIGHT,room-(lines*line+120 if lyrics else 150)))
+        if height!=int(self.canvas.cget('height')):self.canvas.configure(height=height)
+
+    def _tab_need(self):
+        """Height for the open tab; an opened lyrics box does not enlarge the other tab."""
+        ai=self.ai_tab.winfo_reqheight()
+        if self._lyrics_expanded and self.steps.select()!=str(self.ai_tab):ai-=self.hint_body.winfo_reqheight()
+        return max(ai,self.split_tab.winfo_reqheight())
 
     def clean_selected_romaji(self):
         if not self.ready():return
@@ -216,7 +259,7 @@ class App(TkinterDnD.Tk):
 
     def open_dictionary(self):
         if not self.ready():return
-        win=tk.Toplevel(self);win.title('読み辞書・一括変換');win.geometry('600x460')
+        win=tk.Toplevel(self);win.title('読み辞書・一括変換');win.geometry('640x560')
         win.transient(self);win.grab_set()
         ttk.Label(win,text='生成前に登録すると、歌詞から読み・保存名を作る際に優先します。\n英単語も登録可能（大文字・小文字は区別しません）。').pack(padx=10,pady=10)
         listing=ttk.Treeview(win,columns=('word','reading'),show='headings',height=10)
@@ -289,7 +332,7 @@ class App(TkinterDnD.Tk):
         ids=self.selected()
         if event.state & 0x4:
             self.measurement=None;self.select_on_wave(event,extend=bool(event.state & 0x1));return
-        if not event.state & 1 and len(ids)==1 and 10<=event.y<=109:
+        if not event.state & 1 and len(ids)==1 and 24<=event.y<=self.canvas.winfo_height()-26:
             i=ids[0];clip=self.clips[i];_,span=self.wave_extent()
             scale=max(1,self.canvas.winfo_width())/span
             edge=min(('start','end'),key=lambda k:abs((getattr(clip,k)-self.view_start)*scale-event.x))
@@ -357,7 +400,7 @@ class App(TkinterDnD.Tk):
         self._lyrics_expanded=bool(expanded)
         if self._lyrics_expanded:self.hint_body.pack(fill='x')
         else:self.hint_body.pack_forget()
-        self.update_lyrics_header()
+        self.update_lyrics_header();self.fit_heights()
 
     def lyrics_hint_changed(self,event=None):
         if self.lyrics_text.edit_modified():
@@ -423,7 +466,7 @@ class App(TkinterDnD.Tk):
     def load_audio_file(self,path):
         try:
             self.read_audio(path);self.clips=[];self.refresh()
-            self.status.set('音声を読み込みました。「自動分割」を押してください。')
+            self.status.set('音声を読み込みました。「自動で分ける」を押してください。')
             return True
         except Exception as e:
             self.error(e)
@@ -484,7 +527,7 @@ class App(TkinterDnD.Tk):
         win=tk.Toplevel(self);win.title('ブレス候補の確認');win.geometry('660x470')
         win.transient(self);win.grab_set()
         ttk.Label(win,text=f'無音分割：{len(clips)}区間 ／ 追加ブレス候補：{len(candidates)}件\n採用する候補を選択してください（Ctrl／Shiftで複数選択）。').pack(padx=10,pady=10)
-        win.geometry('840x490')
+        win.geometry('880x600')
         tree=ttk.Treeview(win,columns=('start','end','split','level','around','drop'),show='headings',selectmode='extended')
         for key,title,width in [('start','候補開始 秒',105),('end','候補終了 秒',105),('split','分割位置 秒',105),
                                 ('level','ブレス音量 dBFS',135),('around','前後の歌声 dBFS',135),('drop','落差 dB',90)]:
@@ -521,7 +564,7 @@ class App(TkinterDnD.Tk):
         ttk.Button(buttons,text='全候補を選択',command=lambda:tree.selection_set(tree.get_children())).pack(side='left',padx=3)
         ttk.Button(buttons,text='選択解除',command=lambda:tree.selection_remove(*tree.selection())).pack(side='left',padx=3)
         ttk.Button(buttons,text='候補の前後を再生',command=play_candidate).pack(side='left',padx=3)
-        ttk.Button(buttons,text='適用',command=apply).pack(side='left',padx=3)
+        ttk.Button(buttons,text='適用',style='Accent.TButton',command=apply).pack(side='left',padx=3)
         ttk.Button(buttons,text='キャンセル',command=cancel).pack(side='left',padx=3)
         win.protocol('WM_DELETE_WINDOW',cancel)
 
@@ -796,24 +839,31 @@ class App(TkinterDnD.Tk):
     def draw(self):
         c=self.canvas;c.delete('all')
         if self.audio is None:return
-        w=max(c.winfo_width(),10);h=135
+        w=max(c.winfo_width(),10);h=max(c.winfo_height(),80)
         duration,span=self.wave_extent();start=self.view_start;end=start+span
-        self.wave_scroll.set(start/duration,end/duration)
+        shown=(start/duration,end/duration)
+        if tuple(self.wave_scroll.get())!=shown:self.wave_scroll.set(*shown)
         selected=set(self.selected())
+        step=next((s for s in (.01,.02,.05,.1,.2,.5,1,2,5,10,20,30,60,120,300,600) if span/s<=20),600)
+        for k in range(int(start/step),int(end/step)+2):
+            x=(k*step-start)/span*w;c.create_line(x,0,x,h-20,fill='#383838' if k%5 else '#262626')
         for i,clip in enumerate(self.clips):
             if clip.end<start or clip.start>end:continue
             x0=(clip.start-start)/span*w;x1=(clip.end-start)/span*w
-            color='#3a3a3a' if clip.excluded else '#366f74' if i in selected else '#253f51'
-            c.create_rectangle(x0,10,x1,h-26,fill=color,outline='#ffce70' if i in selected else '#688a98',width=2 if i in selected else 1)
-            c.create_text(max(2,x0+4),18,text=str(i+1)+(' 除外' if clip.excluded else ''),fill='#aaaaaa' if clip.excluded else 'white',anchor='nw')
+            color='#4E4E4E' if clip.excluded else '#A9B6B3' if i in selected else '#84918E'
+            c.create_rectangle(x0,24,x1,h-26,fill=color,outline='#22C79C' if i in selected else '#222222',width=2 if i in selected else 1)
+            c.create_text(max(2,x0+4),27,text=str(i+1)+(' 除外' if clip.excluded else ''),fill='#B0B0B0' if clip.excluded else '#111111',anchor='nw',font=('',9,'bold'))
         # Limit work to the visible samples and screen pixels, even at high zoom.
         first=max(0,int(start*self.rate));last=min(len(self.audio),int(end*self.rate)+1)
         edges=np.linspace(first,last,w+1).astype(int)
+        upper=[];lower=[]
         for x in range(w):
             lo=edges[x];hi=min(len(self.audio),max(lo+1,edges[x+1]))
             if lo>=len(self.audio):break
-            block=self.audio[lo:hi];y=float(np.max(np.abs(block)))*40
-            c.create_line(x,h/2-y,x,h/2+y,fill='#79dfc0')
+            block=self.audio[lo:hi];y=float(np.max(np.abs(block)))*h*.28
+            upper+=[x,h/2-y];lower+=[h/2+y+1,x]
+        # One shape instead of a line per pixel: the same picture, painted many times faster.
+        if upper:c.create_polygon(*upper,*lower[::-1],fill='#1C1C1C',outline='')
         if self.show_level.get():self.draw_levels(c,w,h,start,span,edges)
         if self.measurement:
             a,b=sorted(self.measurement)
@@ -821,39 +871,43 @@ class App(TkinterDnD.Tk):
         for i in selected:
             for t in (self.clips[i].start,self.clips[i].end):
                 x=(t-start)/span*w
-                c.create_rectangle(x-3,40,x+3,90,fill='#ffce70',outline='')
+                c.create_rectangle(x-3,max(24,h/2-25),x+3,min(h-26,h/2+25),fill='#22C79C',outline='')
         x=(self.cursor-start)/span*w
-        if 0<=x<=w:c.create_line(x,0,x,h-20,fill='#ffce70',width=2)
+        if 0<=x<=w:c.create_line(x,0,x,h-20,fill='#FFFFFF',width=2)
         for n in range(5):
             fraction=n/4
             c.create_text(fraction*(w-10)+5,h-10,text=f'{start+span*fraction:.3f}s',fill='white',anchor='w' if n==0 else 'e' if n==4 else 'center')
-        c.create_text(w-5,5,text=f'{self.zoom:.2f}倍 / カーソル {self.cursor:.4f}s',fill='#ffce70',anchor='ne')
+        c.create_text(w-5,5,text=f'{self.zoom:.2f}倍 / カーソル {self.cursor:.4f}s',fill='#E4E4EC',anchor='ne')
 
     LEVEL_FLOOR=-70.
     def draw_levels(self,c,w,h,start,span,edges):
         lv=self.levels()
         if lv is None or not len(lv):return
-        top,bottom=10,h-26;floor=self.LEVEL_FLOOR
+        top,bottom=24,h-26;floor=self.LEVEL_FLOOR
         y_of=lambda db:bottom-(min(0.,max(floor,db))-floor)/-floor*(bottom-top)
         for db in (-60,-40,-20):
-            y=y_of(db);c.create_line(0,y,w,y,fill='#2c4256',dash=(2,4))
-            c.create_text(w-4,y-1,text=f'{db}dB',fill='#6f8ea3',anchor='se',font=('',7))
+            y=y_of(db);c.create_line(0,y,w,y,fill='#5E5E5E',dash=(2,4))
+            if bottom-top>=80:c.create_text(w-4,y-1,text=f'{db}dB',fill='#E6E6E6',anchor='se',font=('',7))
         hop=self.rate*.01;points=[]
         for x in range(w):
             i=int(edges[x]/hop);j=max(i+1,int(math.ceil(edges[x+1]/hop)))
             if i>=len(lv):break
             points+=[x,y_of(float(lv[i:j].max()))]
-        if len(points)>=4:c.create_line(*points,fill='#ff9f43',width=1)
+        if len(points)>=4:
+            c.create_line(*points,fill='#2A2A2A',width=4);c.create_line(*points,fill='#FFD84D',width=2)
         try:threshold=float(self.params['threshold'].get())
         except ValueError:threshold=None
         if threshold is not None and math.isfinite(threshold):
             y=y_of(threshold)
-            c.create_line(0,y,w,y,fill='#ff5c5c',dash=(6,3))
-            c.create_text(4,y-1,text=f'無音しきい値 {threshold:g} dBFS',fill='#ff8080',anchor='sw')
+            c.create_line(0,y,w,y,fill='#2A2A2A',width=4);c.create_line(0,y,w,y,fill='#FF5A4A',width=2)
+            c.create_text(5,5,text=f'赤い線：無音とみなす音量 {threshold:g} dBFS',fill='#FF9A8E',anchor='nw')
         if self.hover_time is not None and start<=self.hover_time<=start+span:
             x=(self.hover_time-start)/span*w;db=self.level_at(self.hover_time)
             c.create_line(x,top,x,bottom,fill='#ffffff',dash=(1,3))
-            c.create_text(x+4,y_of(db)-2,text=f'{db:.1f} dB',fill='white',anchor='sw')
+            label=c.create_text(x+6,max(top+16,y_of(db)-4),text=f'{db:.1f} dB',fill='#E6E6E6',anchor='sw')
+            x0,y0,x1,y1=c.bbox(label)
+            if x1>w-4:c.move(label,-(x1-x0)-12,0);x0,y0,x1,y1=c.bbox(label)
+            c.tag_lower(c.create_rectangle(x0-3,y0-1,x1+3,y1+1,fill='#262626',outline='#707070'),label)
 
     def clip_at(self,t):
         # Later-starting interval wins where padding creates an overlap.
@@ -1100,7 +1154,7 @@ class App(TkinterDnD.Tk):
                         self.checkpoint();self.clips=clips;self.refresh();self.status.set(f'{len(clips)}区間に無音分割しました。')
                 elif kind=='recognized':
                     self.busy=False;updates,corrected=data;self.apply_recognition(updates)
-                    self.status.set(f'認識完了。歌詞照合による補正：{corrected}行。「選択行の認識原文」で補正前を確認できます。')
+                    self.status.set(f'認識完了。歌詞照合による補正：{corrected}行。「選択した行」→「認識したままの文を見る」で補正前を確認できます。')
                 elif kind=='aligned':
                     self.busy=False;updates,timed=data;self.apply_recognition(updates)
                     empty=sum(1 for _k,c in updates if not c.text)
